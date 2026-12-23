@@ -127,8 +127,9 @@ Set in the *Advanced* tab of application-type services.
 
 ### IP(-range)-based whitelisting
 
-Our CMS and the Dokploy UI are only accessible from within LRZ VPN (full tunnel). This is achieved
-via a custom middleware. In the Dokploy UI, open the *Traefik File System*, find middlewares.yml in
+The Dokploy UI and our CMS are only accessible from within LRZ VPN (full tunnel), except for the CMS
+content shown on the public website (see [below](#public-cms-content)). This is achieved via a custom
+middleware. In the Dokploy UI, open the *Traefik File System*, find middlewares.yml in
 the dynamic/ folder and unlock it. Add the following middleware. To find out the correct ip ranges,
 ssh into the VM, run `sudo ufw status` and look for the entries marked with `# BADW VPN-Netze`.
 
@@ -164,6 +165,45 @@ After saving, the change takes effect immediately.
 (You may also edit the file from the Dokploy UI, but there's a risk to mess up the configuration
 and lose access to the interface.)
 
+#### Public CMS content
+
+The public website loads its content from the CMS API in the visitor's browser, so these endpoints
+must be reachable without VPN. A separate router with a higher priority allows read access to them.
+Everything else on the CMS domain, including the login, falls through to the VPN-only router.
+
+To set it up, create /etc/dokploy/traefik/dynamic/cms-public.yml via ssh:
+
+```yml
+http:
+  routers:
+    cms-public:
+      rule: >-
+        Host(`cms.lexoterm.de`)
+        && (Method(`GET`) || Method(`HEAD`) || Method(`OPTIONS`))
+        && (Path(`/robots.txt`)
+        || PathRegexp(`^/api/(pages|tools|resources|tags|media|globals/footer|globals/settings)(/|$)`))
+      priority: 1000
+      entryPoints:
+        - websecure
+      service: CMS_SERVICE_NAME
+      tls:
+        certResolver: letsencrypt
+```
+
+Replace `CMS_SERVICE_NAME` with the name after `service:` in the CMS's own file in the dynamic/
+folder. Create this file before adding the middleware to the CMS domain, otherwise the website can't
+load its content in the meantime.
+
+Update the file when:
+
+- the website needs a new collection or global: add it to the rule, otherwise it only loads within
+  VPN.
+- the CMS domain is recreated in Dokploy: the service name may have changed.
+
+To check the setup, disconnect from VPN: <https://cms.lexoterm.de/admin> and
+<https://cms.lexoterm.de/api/users/me> should be forbidden, and <https://lexoterm.de/tools> should
+load with images.
+
 ### Rate limiting
 
 To add rate limiting, e.g., to the api, open the *Traefik File System* in the Dokploy UI, find
@@ -176,10 +216,13 @@ http:
     # ... other middlewares ...
     fastapi-ratelimit:
       rateLimit:
-        average: 100
-        burst: 50
+        average: 300
+        burst: 100
         period: 1m
 ```
+
+The limit applies per IP address. Users in the same network may share one address, so don't set it
+too low.
 
 Navigate to the fastapi service, open the *Domains* tab and add `fastapi-ratelimit` to the list of
 middlewares.
